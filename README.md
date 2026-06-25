@@ -49,7 +49,8 @@ From the root of the repo you want to add review to:
 mkdir -p .github/workflows
 curl -fsSL https://raw.githubusercontent.com/emilykangdev/workflows/main/examples/caller-codex-review.yml \
   -o .github/workflows/codex-review.yml
-#    Then edit it: replace `@__PIN_SHA__` with the SHA you want to pin (see below).
+#    It ships pinned to a known-good commit SHA; re-pin to a newer one when you
+#    want to adopt changes (see "Bumping the pinned SHA" below).
 
 # 2. Add a rubric and rewrite it for this repo (plain instructions, no YAML).
 curl -fsSL https://raw.githubusercontent.com/emilykangdev/workflows/main/examples/codex-review-prompt.md \

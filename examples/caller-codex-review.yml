@@ -22,7 +22,7 @@ jobs:
     # Pin to a specific COMMIT SHA of emilykangdev/workflows (never @main), so a
     # change there cannot silently run in this repo. Bump deliberately — see the
     # README's "Bumping the pinned SHA" section for the exact command.
-    uses: emilykangdev/workflows/.github/workflows/codex-review.yml@__PIN_SHA__
+    uses: emilykangdev/workflows/.github/workflows/codex-review.yml@7ff0448482eadf5e13584e433ffb47bfc4c95c15
     # Optional overrides (defaults shown):
     # with:
     #   rubric-path: .github/codex-review-prompt.md
