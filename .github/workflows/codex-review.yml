@@ -1,0 +1,120 @@
+name: Codex Review (reusable)
+
+# Reusable, advisory Codex PR review. Adopting repos call this via `workflow_call`
+# (see examples/caller-codex-review.yml) and supply a per-repo rubric file.
+#
+# Security model (do not weaken):
+#   - Job `codex` runs over UNTRUSTED PR code with `contents: read` ONLY and no
+#     ability to post anywhere. It produces a review string as a job output.
+#   - Job `post_feedback` never checks out or executes PR code. It only takes the
+#     review string and posts it as a PR comment with `pull-requests: write`.
+# This split means code from the PR can never run with write permissions.
+
+on:
+  workflow_call:
+    inputs:
+      rubric-path:
+        description: Path (in the CALLER repo) to the plain-text review rubric.
+        type: string
+        default: .github/codex-review-prompt.md
+      sandbox:
+        description: Codex sandbox mode (read-only | workspace-write | danger-full-access).
+        type: string
+        default: read-only
+    secrets:
+      OPENAI_API_KEY:
+        required: true
+
+jobs:
+  codex:
+    runs-on: ubuntu-latest
+    # NO write permissions. This job sees PR code; it must never post or push.
+    permissions:
+      contents: read
+    outputs:
+      # NOTE: the codex-action output is named `final-message` (hyphenated), which
+      # is NOT a valid expression identifier, so it MUST be read with bracket
+      # notation. `outputs.final-message` would parse as subtraction and be empty.
+      final_message: ${{ steps.run_codex.outputs['final-message'] }}
+    steps:
+      - name: Check out PR merge ref (full history so diff has a merge-base)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          # The caller is triggered by `pull_request`, so `github.event.pull_request`
+          # here refers to the caller's PR event.
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          # fetch-depth: 0 fetches full history. The merge commit's parents are
+          # base.sha and head.sha, so both — and their merge-base — are guaranteed
+          # present for `git diff BASE...HEAD`. (A shallow fetch can miss the
+          # merge-base and break the three-dot diff.)
+          fetch-depth: 0
+
+      - name: Build prompt (fixed preamble + caller's rubric)
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUBRIC_PATH: ${{ inputs.rubric-path }}
+          PROMPT_FILE: ${{ runner.temp }}/codex-prompt.md
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RUBRIC_PATH" ]; then
+            echo "ERROR: rubric file '$RUBRIC_PATH' not found in this repo." >&2
+            echo "       This review will not run without a rubric. Add the file" >&2
+            echo "       (see the codex-review-prompt.md template in" >&2
+            echo "       emilykangdev/workflows/examples) or pass a different" >&2
+            echo "       rubric-path input." >&2
+            exit 1
+          fi
+          {
+            echo "You are performing an ADVISORY code review of PR #${PR_NUMBER} for ${REPO}."
+            echo
+            echo "Review ONLY the changes introduced by this PR. Inspect them with:"
+            echo "  git log --oneline ${BASE_SHA}...${HEAD_SHA}"
+            echo "  git diff ${BASE_SHA}...${HEAD_SHA}"
+            echo
+            echo "Do not comment on code outside this diff. Be concise and specific,"
+            echo "and cite file:line for each point. If you find nothing material, say so."
+            echo
+            echo "--- REPO REVIEW RUBRIC (${RUBRIC_PATH}) ---"
+            cat "$RUBRIC_PATH"
+          } > "$PROMPT_FILE"
+
+      - name: Run Codex
+        id: run_codex
+        uses: openai/codex-action@10cb888d2ed3b99867f7e7ccff174a861a75aeb6 # v1.9
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          sandbox: ${{ inputs.sandbox }}
+          safety-strategy: drop-sudo
+          prompt-file: ${{ runner.temp }}/codex-prompt.md
+
+  post_feedback:
+    runs-on: ubuntu-latest
+    needs: codex
+    # Skip silently if Codex returned nothing (e.g. empty review).
+    if: needs.codex.outputs.final_message != ''
+    # The ONLY job with write power. It never touches PR code — just posts a string.
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post advisory review comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CODEX_FINAL_MESSAGE: ${{ needs.codex.outputs.final_message }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const review = process.env.CODEX_FINAL_MESSAGE;
+            const body = [
+              '🔎 **Codex review** (advisory — does not block merge)',
+              '',
+              review,
+            ].join('\n');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body,
+            });
