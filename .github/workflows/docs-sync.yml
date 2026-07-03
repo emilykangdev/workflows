@@ -1,0 +1,152 @@
+name: Docs Sync (reusable)
+
+# Reusable, agent-driven docs↔code alignment. Adopting repos call this via
+# `workflow_call` (see examples/caller-docs-sync.yml) and supply a per-repo
+# rubric file. It reads the WHOLE repository, compares it to the markdown under
+# `docs-path`, corrects any document that has drifted from the actual code, and
+# opens a DRAFT pull request with the changes.
+#
+# Scope mirrors the `update-docs` discipline: the CODE is the source of truth;
+# docs lag. Fix wrong paths, signatures, architecture statements, removed
+# features, and stale versions. Make safe mechanical fixes; never invent content.
+#
+# SECURITY MODEL — READ BEFORE ADOPTING (this DIFFERS from codex-review.yml):
+#   codex-review is read-only and runs over untrusted PR code. THIS workflow runs
+#   an AI agent with WRITE access (it edits docs, pushes a branch, opens a PR).
+#   That is safe ONLY in a TRUSTED context. Callers MUST trigger it from
+#   `workflow_dispatch`, `schedule`, or `push` to a trusted branch — NEVER from
+#   `pull_request` / `pull_request_target` on untrusted fork code, which would
+#   hand write access to an agent acting on attacker-controlled input. The DRAFT
+#   PR is the review gate: nothing lands until a human merges it.
+
+on:
+  workflow_call:
+    inputs:
+      docs-path:
+        description: Folder of markdown docs to sync against the code.
+        type: string
+        default: docs
+      rubric-path:
+        description: Path (in the CALLER repo) to the per-repo docs-sync rubric.
+        type: string
+        default: .github/codex-docs-sync-prompt.md
+      base-branch:
+        description: Branch to open the draft PR against. Empty = the checked-out (default) branch.
+        type: string
+        default: ''
+      sandbox:
+        description: Codex sandbox mode. MUST allow writes (workspace-write) so docs can be edited.
+        type: string
+        default: workspace-write
+    secrets:
+      OPENAI_API_KEY:
+        required: true
+
+jobs:
+  docs_sync:
+    runs-on: ubuntu-latest
+    # This job runs in a TRUSTED context (see security note above). It needs
+    # write to create a branch + commit doc fixes and to open the draft PR.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out repository (full history)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+
+      - name: Build prompt (fixed preamble + caller's rubric)
+        env:
+          REPO: ${{ github.repository }}
+          DOCS_PATH: ${{ inputs.docs-path }}
+          RUBRIC_PATH: ${{ inputs.rubric-path }}
+          PROMPT_FILE: ${{ runner.temp }}/docs-sync-prompt.md
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RUBRIC_PATH" ]; then
+            echo "ERROR: rubric file '$RUBRIC_PATH' not found in this repo." >&2
+            echo "       Add it (see the codex-docs-sync-prompt.md template in" >&2
+            echo "       emilykangdev/workflows/examples) or pass a different" >&2
+            echo "       rubric-path input. This sync will not run without it." >&2
+            exit 1
+          fi
+          if [ ! -d "$DOCS_PATH" ]; then
+            echo "ERROR: docs folder '$DOCS_PATH' not found in this repo." >&2
+            echo "       Pass a docs-path input pointing at your docs directory." >&2
+            exit 1
+          fi
+          {
+            echo "You are syncing the documentation in ${REPO} against its ACTUAL code."
+            echo
+            echo "The CODE is the single source of truth; the markdown under '${DOCS_PATH}/' lags reality."
+            echo "Read the whole repository, then read every markdown file under '${DOCS_PATH}/', and"
+            echo "correct any document that no longer matches the code:"
+            echo "  - wrong file paths, module names, function/type signatures, CLI flags, env vars"
+            echo "  - architecture statements that describe a structure the code no longer has"
+            echo "  - features that were removed or renamed"
+            echo "  - stale version numbers, commands, or config keys"
+            echo
+            echo "RULES:"
+            echo "  - Edit ONLY markdown files under '${DOCS_PATH}/'. NEVER edit source code."
+            echo "  - Make safe, mechanical corrections directly."
+            echo "  - Ground every change in a real symbol you actually saw in the code — never infer."
+            echo "  - Do NOT invent features, guarantees, or docs that don't exist. If a doc is"
+            echo "    ambiguous, or a fix would be destructive or judgment-heavy, DO NOT guess —"
+            echo "    leave it as-is and list it under a '## Needs human decision' heading in your"
+            echo "    final message instead."
+            echo "  - Do NOT rewrite a doc that describes INTENT (a roadmap, a planned feature, a"
+            echo "    historical decision record) just to match current code — flag it, don't 'fix' it."
+            echo "  - End with a concise changelog: file -> what drifted -> what you changed."
+            echo
+            echo "--- REPO DOCS-SYNC RUBRIC (${RUBRIC_PATH}) ---"
+            cat "$RUBRIC_PATH"
+          } > "$PROMPT_FILE"
+
+      - name: Run Codex (edits docs in place)
+        id: run_codex
+        uses: openai/codex-action@10cb888d2ed3b99867f7e7ccff174a861a75aeb6 # v1.9
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          sandbox: ${{ inputs.sandbox }}
+          safety-strategy: drop-sudo
+          prompt-file: ${{ runner.temp }}/docs-sync-prompt.md
+
+      - name: Open draft PR if docs drifted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCS_PATH: ${{ inputs.docs-path }}
+          BASE_BRANCH: ${{ inputs.base-branch }}
+          # Read with bracket notation: the codex-action output is `final-message`
+          # (hyphenated), which is not a valid expression identifier.
+          CODEX_SUMMARY: ${{ steps.run_codex.outputs['final-message'] }}
+        run: |
+          set -euo pipefail
+          # Stage ONLY changes under the docs folder. Anything the agent may have
+          # touched outside docs-path is never staged and so can never be committed —
+          # source code cannot be modified by this workflow, defense in depth.
+          git add -- "$DOCS_PATH"
+          if git diff --cached --quiet; then
+            echo "No doc drift found — docs are aligned with the code. Nothing to open."
+            exit 0
+          fi
+          BASE="${BASE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
+          BRANCH="docs-sync/$(date -u +%Y%m%d-%H%M%S)"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -m "docs: sync docs with code (automated draft)"
+          git push origin "$BRANCH"
+          {
+            echo "Automated docs↔code alignment. **Draft — review before merge.**"
+            echo
+            echo "Scope: markdown under \`${DOCS_PATH}/\` corrected against the current code."
+            echo "Only docs were changed; no source code was touched."
+            echo
+            echo "### Agent changelog"
+            echo
+            echo "${CODEX_SUMMARY:-(no summary returned)}"
+          } > "${RUNNER_TEMP}/pr-body.md"
+          gh pr create --draft --base "$BASE" --head "$BRANCH" \
+            --title "docs: sync with code (automated draft)" \
+            --body-file "${RUNNER_TEMP}/pr-body.md"

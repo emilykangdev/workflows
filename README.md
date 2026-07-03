@@ -1,7 +1,8 @@
 # workflows — reusable CI workflows
 
-Reusable GitHub Actions workflows shared across my repos. Today it hosts one:
-**advisory Codex PR review.**
+Reusable GitHub Actions workflows shared across my repos. Today it hosts two:
+**advisory Codex PR review** (`codex-review.yml`) and **docs↔code sync**
+(`docs-sync.yml`).
 
 ## What this is (and isn't)
 
@@ -121,10 +122,81 @@ Commit and push. Review the diff between the old and new SHA first
 (`gh api repos/emilykangdev/workflows/compare/<old>...<new>`) so you know what
 you're adopting.
 
+---
+
+# docs-sync — automated docs↔code alignment
+
+`docs-sync.yml` is a reusable workflow that reads the **whole repository**, compares
+it against the markdown under a `docs/` folder, and **fixes any document that has
+drifted from the code** — wrong paths, stale signatures, architecture statements the
+code no longer matches, removed features, outdated versions. It opens the result as a
+**draft pull request** at the scale of a full `update-docs` pass. Code is the source
+of truth; docs lag; this closes the gap on a cadence instead of by hand.
+
+Adoption is the same shape as codex-review: a ~15-line caller plus one plain-text
+rubric file, reusing the same `OPENAI_API_KEY` secret.
+
+## How it works
+
+```
+caller repo (.github/workflows/docs-sync.yml)
+   on: workflow_dispatch / schedule  ──uses──▶  emilykangdev/workflows/.github/workflows/docs-sync.yml@<sha>
+
+   job: docs_sync   (permissions: contents: write, pull-requests: write)
+   - checkout full repo (default branch)
+   - build prompt: update-docs preamble + <your rubric file>
+   - run Codex (workspace-write): edits ONLY markdown under docs-path
+   - stage docs-path only → if drift: branch + commit + push
+   - gh pr create --draft   ← the human review gate
+```
+
+The prompt is a fixed preamble (code is source of truth; edit only markdown under
+`docs-path`; ground every change in a real symbol; flag ambiguous/destructive fixes
+under "Needs human decision"; never rewrite intent/roadmaps/ADRs to match code)
+followed by your per-repo rubric. **If the rubric or the docs folder is missing, the
+workflow fails loudly (`exit 1`)** rather than syncing against nothing.
+
+## Security — this one has write access (codex-review does not)
+
+codex-review is read-only and runs over untrusted PR code. **docs-sync runs an AI
+agent with write access** (it edits docs, pushes a branch, opens a PR), so its safety
+model is different:
+
+- **Trusted triggers ONLY.** Call it from `workflow_dispatch`, `schedule`, or `push`
+  to a protected branch. **NEVER** `pull_request` / `pull_request_target` — that would
+  give an agent write access while acting on attacker-controlled fork input.
+- **The draft PR is the gate.** Nothing merges automatically; every change is a draft
+  a human reviews. The workflow never touches required status checks or protected
+  branches directly.
+- **Docs-only, defense in depth.** Even though the agent is told to edit only markdown
+  under `docs-path`, the job stages **only** that path before committing — so source
+  code can never be committed by this workflow even if the agent strays.
+- Same secret hygiene as codex-review: pass `OPENAI_API_KEY` explicitly (never
+  `secrets: inherit`), pin the `uses:` to a commit SHA, third-party actions pinned.
+
+## Adopt in a new repo
+
+```bash
+mkdir -p .github/workflows
+curl -fsSL https://raw.githubusercontent.com/emilykangdev/workflows/main/examples/caller-docs-sync.yml \
+  -o .github/workflows/docs-sync.yml          # then set the pinned SHA (see "Bumping" above)
+curl -fsSL https://raw.githubusercontent.com/emilykangdev/workflows/main/examples/codex-docs-sync-prompt.md \
+  -o .github/codex-docs-sync-prompt.md
+$EDITOR .github/codex-docs-sync-prompt.md     # point it at THIS repo's docs reality
+gh secret set OPENAI_API_KEY                  # reuse the same key as codex-review
+git add .github/ && git commit -m "Add automated docs sync" && git push
+```
+
+Then run it from the repo's **Actions** tab (`Docs Sync` → *Run workflow*), or wait
+for the weekly schedule. A draft PR appears only if something actually drifted.
+
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `.github/workflows/codex-review.yml` | The reusable workflow (`on: workflow_call`). |
-| `examples/caller-codex-review.yml` | Drop-in caller template for adopting repos. |
-| `examples/codex-review-prompt.md` | Starter rubric template (the only per-repo file). |
+| `.github/workflows/codex-review.yml` | Advisory PR-review reusable workflow (`on: workflow_call`). |
+| `examples/caller-codex-review.yml` | Drop-in caller template for PR review. |
+| `examples/codex-review-prompt.md` | Starter review rubric (per-repo file). |
+| `.github/workflows/docs-sync.yml` | Docs↔code sync reusable workflow (`on: workflow_call`). |
+| `examples/caller-docs-sync.yml` | Drop-in caller template for docs sync. |
+| `examples/codex-docs-sync-prompt.md` | Starter docs-sync rubric (per-repo file). |
