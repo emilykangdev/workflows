@@ -1,0 +1,37 @@
+# Drop this in `.github/workflows/` of any repo that wants automated docs↔code
+# sync. Then add a rubric file (see codex-docs-sync-prompt.md) and set the
+# OPENAI_API_KEY secret. That's the whole adoption — the sync plumbing lives in
+# emilykangdev/workflows and is not duplicated here.
+name: Docs Sync
+
+on:
+  # Run on demand from the Actions tab. This is a TRUSTED trigger — required,
+  # because the reusable workflow runs an agent with write access.
+  workflow_dispatch: {}
+  # Optional: catch drift on a cadence. Remove if you only want manual runs.
+  schedule:
+    - cron: '0 16 * * 1' # every Monday 16:00 UTC
+
+# NEVER trigger this on `pull_request` / `pull_request_target`. That would run an
+# agent with write access over untrusted fork code. Trusted triggers only
+# (workflow_dispatch, schedule, or push to a protected branch).
+
+# Ceiling for the reusable workflow's job (it needs both to open the draft PR).
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  docs-sync:
+    # Pin to a specific COMMIT SHA of emilykangdev/workflows (never @main), so a
+    # change there cannot silently run in this repo. Bump deliberately — see the
+    # README's "Bumping the pinned SHA" section.
+    uses: emilykangdev/workflows/.github/workflows/docs-sync.yml@REPLACE_WITH_COMMIT_SHA
+    # Optional overrides (defaults shown):
+    # with:
+    #   docs-path: docs
+    #   rubric-path: .github/codex-docs-sync-prompt.md
+    #   base-branch: main            # empty = the branch the job checked out
+    secrets:
+      # Pass ONLY this key explicitly. Do NOT use `secrets: inherit`.
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

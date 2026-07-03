@@ -1,0 +1,33 @@
+# Drop this in `.github/workflows/` of any repo that wants advisory Codex review.
+# Then add a rubric file (see codex-review-prompt.md) and set the OPENAI_API_KEY
+# secret. That's the whole adoption — the review plumbing lives in
+# emilykangdev/workflows and is not duplicated here.
+name: Codex Review
+
+on:
+  pull_request:
+    # NEVER use `pull_request_target` here — that would run with the base repo's
+    # secrets/permissions against untrusted fork code.
+    types: [opened, reopened] # add 'synchronize' to re-review on every push
+
+# These are the CEILING for the reusable workflow's jobs. The reusable workflow
+# narrows each job below this (codex => contents:read only; post_feedback =>
+# pull-requests:write only).
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    # Pin to a specific COMMIT SHA of emilykangdev/workflows (never @main), so a
+    # change there cannot silently run in this repo. Bump deliberately — see the
+    # README's "Bumping the pinned SHA" section for the exact command.
+    uses: emilykangdev/workflows/.github/workflows/codex-review.yml@7ff0448482eadf5e13584e433ffb47bfc4c95c15
+    # Optional overrides (defaults shown):
+    # with:
+    #   rubric-path: .github/codex-review-prompt.md
+    #   sandbox: read-only
+    secrets:
+      # Pass ONLY this key explicitly. Do NOT use `secrets: inherit` — that would
+      # hand the reusable workflow ALL of this repo's secrets.
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
